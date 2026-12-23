@@ -1,7 +1,7 @@
 # Takes MCP server
 
 Connect a desktop MCP client to the open Takes project over local Wi-Fi. You can
-inspect clips, read subtitles, control playback and edit the timeline.
+inspect clips, read subtitles, edit the timeline and prepare teleprompter scenes.
 Start with a draft to review your cuts before changing the project.
 
 ## Build on the computer
@@ -21,21 +21,22 @@ Save the absolute path printed by the last command.
 
 After `npm ci`, run `npm run demo:skills` from the directory containing
 `package.json`. This starts a local stdio client and server, lists the bundled
-skill and prints its verified instructions. It makes no calls to the phone.
+skills and prints the verified rough-cut instructions. It makes no calls to the phone.
 Only the demo client prints to stdout. Point your MCP host at `dist/index.js`.
 
 This preview uses the official [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
 with SDK v2.6. Keep the reviewed `skills/` directory next to `dist/`.
 The server loads that directory on startup. Restart it after editing a file.
-A compatible host can load [takes-rough-cut](skills/takes-rough-cut/SKILL.md)
-or [takes-select](skills/takes-select/SKILL.md) on demand. The host decides whether to approve and activate a skill.
+A compatible host can load [takes-rough-cut](skills/takes-rough-cut/SKILL.md),
+[takes-select](skills/takes-select/SKILL.md) or [takes-script](skills/takes-script/SKILL.md)
+on demand. The host decides whether to approve and activate a skill.
 
 Try asking your host to “Prepare a 30-second interview cut using takes-rough-cut.
 Show me the proposed cut and wait for my approval.” Hosts that only support tools
-can still use all twelve tools. Review the skill you want and give its
+can still use all fifteen tools. Review the skill you want and give its
 instructions to the host manually if needed.
 Loading instructions grants no project access. Keep confirmation enabled for
-`commit` and `edits` because instructions alone cannot enforce approval.
+`commit`, `edits` and `update_scenes` because instructions alone cannot enforce approval.
 
 ## Connect a phone
 
@@ -67,14 +68,16 @@ Loading instructions grants no project access. Keep confirmation enabled for
 
 4. Restart the desktop client and ask it to **read the Takes timeline**.
    Listing tools works offline. The first call prompts on the phone. Check
-   the computer's IP address and tap **Allow**. Keep the editor open.
+   the computer's IP address. If you want this computer to read and change the
+   shared teleprompter, check the optional box before tapping **Allow**. Keep
+   the editor open.
 5. Try “Show a 3 by 3 contact sheet of the first ten seconds, then seek to
    the first frame where I appear.” Use **Disconnect** on the phone to finish.
 
 The bridge runs over stdio and opens no listening port. It checks the SHA-256
 pin of the phone's TLS public key before each HTTP request and holds the
 approved session cookie in memory. Tool results can include project titles,
-source names, recording times, speech and video frames. Your MCP client may send them to a model provider.
+source names, recording times, speech, scripts and video frames. Your MCP client may send them to a model provider.
 Use a client you trust and only share material you intend it to process.
 
 ## Tools
@@ -86,6 +89,9 @@ Timeline positions and durations are in seconds. Source `recordedAt` uses Unix m
 | `timeline` | None | Tracks, playhead, duration and current revision |
 | `sources` | None | Project media, original names, recording times, durations and video placements |
 | `takes` | None | Video takes grouped by scene, including the segments of paused recordings |
+| `split_script` | `script`, optional `prefix` | Local preview of numbered scenes, no phone needed |
+| `scenes` | None | Shared scenes, camera selection, enabled state and script revision |
+| `update_scenes` | Script `revision` and `change` | Saves one change and returns the resulting script |
 | `transcript` | Optional `start`, `end` | Overlapping subtitle cues, empty if there are no subtitles |
 | `frame` | `time`, optional `size` set to `full`, optional `draft` UUID | JPEG preview |
 | `sheet` | Optional `start`, `end`, `size` (2–8, default 4), `draft` UUID | Tile timestamps and JPEG grid |
@@ -95,10 +101,48 @@ Timeline positions and durations are in seconds. Source `recordedAt` uses Unix m
 | `commit` | `revision`, `draft` | Applies a draft and returns the new revision and duration |
 | `edits` | Same as `draft` | Applies the operations immediately and returns the new revision and duration |
 
+## Write a teleprompter script
+
+Try “Split this script into scenes, keep the Italian text, and show me the
+result before saving.” `split_script` splits at lines containing only `---` or,
+when there are none, at blank lines. Use `prefix: "Scena"` for Italian names.
+
+**Scenes are shared across projects. Saving is immediate and cannot be undone
+through the editor.** The phone must run a build with `GET /scenes` and
+`PUT /scenes`. Access is off by default. To change it, start a new AI Server
+session and approve the teleprompter option on the phone.
+
+Read `scenes` before editing. Review the existing script and proposed changes.
+For example, to append a scene, pass this to `update_scenes` after approval.
+
+```json
+{
+  "revision": "REPLACE_WITH_REVISION_FROM_SCENES",
+  "change": { "op": "add", "scene": { "name": "Finale", "text": "Grazie per la visione!" } }
+}
+```
+
+All indices start at zero. Use the latest **scene** revision for each change.
+If the phone reports a conflict, reread and review before trying again.
+
+| `change.op` | Fields |
+| --- | --- |
+| `replace` | Nonempty `scenes` array of name/text pairs, optional `current` (defaults to 0). Replaces the entire script. |
+| `add` | `scene` with `name` and `text`, appended at the end |
+| `edit` | `index` and either or both of `name`, `text` |
+| `move` | `from`, `to`. Selection follows the moved list. |
+| `select` | `index` to use on camera |
+| `remove` | `index`. Removing the only scene clears its text. |
+
+The server saves the script and selection only. `current` is the selected
+index. `shown` skips scenes without text and is null if the teleprompter is off
+or all scenes are empty. Finish editing before switching to the camera. Enable
+the teleprompter on the phone if needed.
+
 ## Compare takes
 
 Use an Android build with `GET /sources` for these two tools. Older builds can
-still use the other ten. Try “Compare the takes for Intro and show me a draft
+still use the original ten tools and local script splitting. Try “Compare the takes for Intro and show me a draft
 with your pick. Wait for approval.”
 
 - `takes` recognizes video names ending in ` – Take 2` or ` – Prova 2` (any

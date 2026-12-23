@@ -45,7 +45,7 @@ async function setup(t, pin = tls.pin) {
     for await (const chunk of req) body += chunk;
     const url = new URL(req.url, "https://localhost");
     const command = body && JSON.parse(body);
-    requests.push({ path: req.url, cookie: req.headers.cookie, body: command });
+    requests.push({ method: req.method, path: req.url, cookie: req.headers.cookie, body: command });
     res.setHeader("Connection", "close");
     if (url.pathname === "/get-api-doc") {
       if (server.decline) return res.writeHead(403).end();
@@ -53,6 +53,17 @@ async function setup(t, pin = tls.pin) {
       return res.end("{}");
     }
     if (req.headers.cookie !== cookie || server.expired) return res.writeHead(401).end();
+    if (req.url === "/scenes") {
+      if (!server.prompt) return res.writeHead(404).end();
+      if (server.denied) return res.writeHead(403).end();
+      if (req.method === "GET") return res.end(JSON.stringify(server.prompt));
+      if (req.method !== "PUT") return res.writeHead(405).end();
+      if (server.conflict || command.revision !== server.prompt.revision) {
+        return res.writeHead(409).end('{"error":"Scenes changed. Read /scenes again before editing."}');
+      }
+      server.prompt = { ...command, revision: randomUUID(), enabled: false, shown: null };
+      return res.end(JSON.stringify(server.prompt));
+    }
     if (req.url === "/sources" && req.method === "GET" && server.sources) {
       return res.end(JSON.stringify({ id: "project", revision: current, sources: server.sources }));
     }
@@ -111,8 +122,8 @@ test("discovery is offline and concurrent calls share one approval", async t => 
   const { client, call, requests } = await setup(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(),
-    ["commit", "draft", "edits", "frame", "pause", "play", "seek", "sheet", "sources", "takes", "timeline", "transcript"]);
-  for (const name of ["commit", "edits"]) {
+    ["commit", "draft", "edits", "frame", "pause", "play", "scenes", "seek", "sheet", "sources", "split_script", "takes", "timeline", "transcript", "update_scenes"]);
+  for (const name of ["commit", "edits", "update_scenes"]) {
     assert.equal(tools.find(tool => tool.name === name).annotations.destructiveHint, true);
   }
   const schema = tools.find(tool => tool.name === "draft").inputSchema;
@@ -352,4 +363,85 @@ test("takes distinguishes an older app, an empty project and invalid metadata", 
   assert.equal((await call("sources")).isError, true);
   assert.equal((await call("takes")).isError, true);
   assert.equal(JSON.parse((await call("timeline")).content[0].text).revision, revision);
+});
+
+test("script splitting is local and respects explicit boundaries and paragraphs", async t => {
+  const { call, requests } = await setup(t);
+  const split = await call("split_script", { script: "  È qui!\r\n\r\nCaffè 🎥\r\n --- \r\nFine.", prefix: "Scena" });
+  assert.deepEqual(split.structuredContent.scenes, [
+    { name: "Scena 1", text: "È qui!\n\nCaffè 🎥" }, { name: "Scena 2", text: "Fine." },
+  ]);
+  assert.deepEqual((await call("split_script", { script: "A\nB\n \nC" })).structuredContent.scenes,
+    [{ name: "Scene 1", text: "A\nB" }, { name: "Scene 2", text: "C" }]);
+  assert.equal((await call("split_script", { script: "---" })).isError, true);
+  assert.equal(requests.length, 0);
+});
+
+function scriptState() {
+  return { revision: randomUUID(), enabled: false, shown: null, current: 0, scenes: [{ name: "Intro", text: "A" }] };
+}
+
+test("scene edits use PUT, follow the camera scene and leave phone settings alone", async t => {
+  const { call, requests, server } = await setup(t);
+  server.prompt = scriptState();
+  let state = (await call("scenes")).structuredContent;
+  assert.deepEqual(state, server.prompt);
+  async function change(input) {
+    const result = await call("update_scenes", { revision: state.revision, change: input });
+    assert.ok(!result.isError, result.content[0].text);
+    const req = requests.at(-1);
+    assert.equal(req.method, "PUT");
+    assert.equal(req.cookie, cookie);
+    assert.equal(req.path, "/scenes");
+    const { scenes, current } = result.structuredContent;
+    assert.deepEqual(req.body, { revision: state.revision, scenes, current });
+    assert.notEqual(result.structuredContent.revision, state.revision);
+    state = result.structuredContent;
+  }
+  await change({ op: "add", scene: { name: "Caffè", text: "È pronto 🎥" } });
+  assert.equal(state.current, 0);
+  await change({ op: "select", index: 1 });
+  await change({ op: "edit", index: 1, text: "Più caffè" });
+  await change({ op: "move", from: 0, to: 1 });
+  assert.equal(state.current, 0);
+  assert.deepEqual(state.scenes[0], { name: "Caffè", text: "Più caffè" });
+  await change({ op: "remove", index: 0 });
+  assert.deepEqual(state.scenes, [{ name: "Intro", text: "A" }]);
+  await change({ op: "remove", index: 0 });
+  assert.deepEqual(state.scenes, [{ name: "Intro", text: "" }]);
+  const { scenes } = (await call("split_script", { script: "Prima\n\nUltima" })).structuredContent;
+  await change({ op: "replace", scenes, current: 1 });
+  assert.equal(state.current, 1);
+  assert.deepEqual(state.scenes, scenes);
+  assert.equal(requests.filter(req => req.path === "/get-api-doc").length, 1);
+});
+
+test("incompatible phones, opt-out and invalid changes never cause a scene write", async t => {
+  const { call, requests, server } = await setup(t);
+  assert.match((await call("scenes")).content[0].text, /Update the phone app/);
+  server.prompt = scriptState();
+  server.denied = true;
+  assert.match((await call("scenes")).content[0].text, /approve teleprompter/);
+  assert.ok(!(await call("timeline")).isError);
+  server.denied = false;
+  const { revision, scenes } = server.prompt;
+  for (const change of [
+    { op: "add", scene: { text: "A" } }, { op: "edit", index: 0 }, { op: "remove", index: 1 },
+    { op: "replace", scenes: [] }, { op: "replace", scenes, current: 1 },
+    { op: "select", index: -1 }, { op: "move", from: 0, to: 2 },
+  ]) assert.equal((await call("update_scenes", { revision, change })).isError, true);
+  assert.equal(requests.filter(req => req.method === "PUT").length, 0);
+});
+
+test("a stale scene revision and a race during save never overwrite the new script", async t => {
+  const { call, requests, server } = await setup(t);
+  server.prompt = scriptState();
+  const change = { op: "edit", index: 0, text: "Stale" };
+  assert.equal((await call("update_scenes", { revision, change })).isError, true);
+  assert.equal(requests.filter(req => req.method === "PUT").length, 0);
+  server.conflict = true;
+  const race = await call("update_scenes", { revision: server.prompt.revision, change });
+  assert.match(race.content[0].text, /Scenes changed/);
+  assert.equal(requests.filter(req => req.method === "PUT").length, 1);
+  assert.equal(server.prompt.scenes[0].text, "A");
 });

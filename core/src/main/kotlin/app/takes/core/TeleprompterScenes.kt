@@ -1,6 +1,9 @@
 package app.takes.core
 
+import kotlinx.serialization.Serializable
+
 /** One teleprompter scene: the name its takes are called by, and the text to read. */
+@Serializable
 data class Scene(val name: String, val text: String)
 
 /**

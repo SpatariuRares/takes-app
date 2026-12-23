@@ -1346,6 +1346,7 @@
     <string name="ai_server_disconnect">Disconnetti</string>
     <string name="ai_server_allow_title">Consentire la modifica remota?</string>
     <string name="ai_server_allow_message">Il computer su %1$s chiede di ispezionare e modificare «%2$s» in questa sessione.</string>
+    <string name="ai_server_share_scenes">Consenti anche di leggere e modificare le scene del teleprompter condivise tra tutti i progetti. Queste modifiche non si possono annullare.</string>
     <string name="ai_server_allow">Consenti</string>
     <string name="ai_server_decline">Rifiuta</string>
     <plurals name="projects_delete_all_confirm">

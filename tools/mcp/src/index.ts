@@ -4,6 +4,7 @@ import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { commitInput, draftResult, editInput, editResult, revision } from "./edits.js";
+import { replacement, sceneList, splitInput, splitResult, splitScript, updateInput } from "./scenes.js";
 import { grouped, groupTakes, inventory } from "./takes.js";
 import { Phone, settings } from "./phone.js";
 
@@ -33,7 +34,7 @@ function text(value: unknown) {
 
 function result<T extends Record<string, unknown>>(schema: z.ZodType<T>, value: unknown) {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new Error("Unexpected edit response. Check the timeline before retrying.");
+  if (!parsed.success) throw new Error("Unexpected response. Check the phone before retrying.");
   return { content: [text(parsed.data)], structuredContent: parsed.data };
 }
 
@@ -73,6 +74,34 @@ serveStdio(() => {
   }, async () => {
     const data = groupTakes(await sources());
     return { content: [text(data)], structuredContent: data };
+  });
+
+  async function scenes() {
+    return sceneList.parse(await phone().json("/scenes"));
+  }
+
+  server.registerTool("scenes", {
+    description: "Read the shared teleprompter, its own revision and zero-based selection. Requires opt-in on the phone.",
+    inputSchema: {},
+    outputSchema: sceneList,
+    annotations: read,
+  }, async () => result(sceneList, await scenes()));
+
+  server.registerTool("split_script", {
+    description: "Preview numbered scenes locally. Split on lines containing --- or, if absent, blank lines. Does not save.",
+    inputSchema: splitInput,
+    outputSchema: splitResult,
+    annotations: read,
+  }, async input => result(splitResult, splitScript(input)));
+
+  server.registerTool("update_scenes", {
+    description: "Save an approved change to shared teleprompter scenes across all projects. No project undo. Use zero-based indices and the revision from scenes.",
+    inputSchema: updateInput,
+    outputSchema: sceneList,
+    annotations: write,
+  }, async input => {
+    const next = replacement(await scenes(), input);
+    return result(sceneList, await phone().json("/scenes", next));
   });
 
   server.registerTool("transcript", {

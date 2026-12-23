@@ -4,6 +4,7 @@ import { request, type IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import { connect } from "node:tls";
 import { z } from "zod";
+import type { Replacement } from "./scenes.js";
 import type { Commit, Edit } from "./edits.js";
 
 export function settings(env: NodeJS.ProcessEnv) {
@@ -42,7 +43,7 @@ async function exchange(config: Settings, path: string, cookie?: string, body?: 
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({
         host, port, path, signal,
-        method: body ? "POST" : "GET",
+        method: !body ? "GET" : path === "/scenes" ? "PUT" : "POST",
         createConnection: () => socket,
         headers: {
           Connection: "close",
@@ -63,6 +64,12 @@ async function exchange(config: Settings, path: string, cookie?: string, body?: 
     const data = Buffer.concat(chunks);
     const status = response.statusCode;
     if (status === 401) throw new Error("Takes session unavailable. " + sessionHelp);
+    if (path === "/scenes" && status === 403) {
+      throw new Error("Check the open project and approve teleprompter access when connecting on the phone.");
+    }
+    if (path === "/scenes" && status === 404) {
+      throw new Error("Update the phone app to use teleprompter scenes.");
+    }
     if (status === 403) {
       throw new Error(cookie ? "Access denied. Check the approved project on the phone." : "Connection declined on the phone.");
     }
@@ -77,7 +84,7 @@ async function exchange(config: Settings, path: string, cookie?: string, body?: 
         const reply = JSON.parse(data.toString("utf8"));
         if (typeof reply?.error === "string") reason = reply.error.slice(0, 256);
       } catch { /* Use the status if there was no JSON error. */ }
-      const fallback = status === 409 ? "Check the phone and read timeline again." : "Check the selection or draft.";
+      const fallback = path === "/scenes" ? "Read scenes again." : status === 409 ? "Check the phone and read timeline again." : "Check the selection or draft.";
       throw new Error(`Takes (HTTP ${status}): ${reason || fallback}`);
     }
     if (status !== 200) throw new Error(`Takes rejected the request (HTTP ${status}).`);
@@ -106,7 +113,7 @@ export class Phone {
     return cookie;
   }
 
-  private async send(path: string, command?: Command) {
+  private async send(path: string, command?: Command | Replacement) {
     const body = command && Buffer.from(JSON.stringify(command));
     // RemoteEditorHttp.kt truncates the body at 4 MiB.
     if (body && body.length > 4 * 1024 * 1024) {
@@ -120,7 +127,7 @@ export class Phone {
     return exchange(this.config, path, await this.session, body);
   }
 
-  async json(path: string, command?: Command) {
+  async json(path: string, command?: Command | Replacement) {
     const { data } = await this.send(path, command);
     try {
       return JSON.parse(data.toString("utf8")) as unknown;
