@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { settings } from "../dist/phone.js";
+
+// Match RemoteEditorIdentity.kt without storing a test private key.
+function identity() {
+  const dir = mkdtempSync(join(tmpdir(), "takes-"));
+  try {
+    const path = join(dir, "key.pem");
+    const cert = execFileSync("openssl", [
+      "req", "-new", "-x509", "-nodes", "-newkey", "ec",
+      "-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", "/CN=Takes", "-keyout", path,
+    ], { stdio: ["ignore", "pipe", "ignore"] });
+    const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
+    const pin = "sha256//" + createHash("sha256").update(spki).digest("base64");
+    return { key: readFileSync(path), cert, pin };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+const tls = identity();
+const revision = "progetto.1.23";
+const cookie = "YouRecSession=" + randomUUID();
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+const tile = { index: 0, time: 1, start: 0, end: 2 };
+
+async function setup(t, pin = tls.pin) {
+  const requests = [];
+  let image;
+  const server = createServer(tls, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const url = new URL(req.url, "https://localhost");
+    requests.push({ path: req.url, cookie: req.headers.cookie, body: body && JSON.parse(body) });
+    res.setHeader("Connection", "close");
+    if (url.pathname === "/get-api-doc") {
+      if (server.decline) return res.writeHead(403).end();
+      res.setHeader("Set-Cookie", cookie + "; Path=/; HttpOnly; Secure; SameSite=Strict");
+      return res.end("{}");
+    }
+    if (req.headers.cookie !== cookie || server.expired) return res.writeHead(401).end();
+    if (url.pathname === "/timeline") return res.end(JSON.stringify({ revision }));
+    if (url.pathname === "/transcript") return res.end('{"cues":[{"text":"Caffè ☕"}]}');
+    if (url.pathname === "/sheet") {
+      image = server.image ?? "/sheet-image?id=" + randomUUID();
+      return res.end(JSON.stringify({ image, tiles: [tile] }));
+    }
+    if (url.pathname === "/frame" || req.url === image) {
+      return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(jpeg);
+    }
+    if (req.method === "POST" && ["/play", "/pause", "/seek"].includes(req.url)) {
+      if (JSON.parse(body).revision !== revision) return res.writeHead(409).end();
+      return res.end('{"time":2.5}');
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const client = new Client({ name: "test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: ["dist/index.js"],
+    env: { TAKES_URL: `https://127.0.0.1:${server.address().port}/get-api-doc`, TAKES_PIN: pin },
+  }));
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  return { client, server, call, requests };
+}
+
+test("only accepts local Takes URLs and the phone's pin format", () => {
+  for (const url of ["http://10.0.0.1", "https://example.org", "https://8.8.8.8",
+    "https://user@192.168.0.1", "https://192.168.1.1/other"]) {
+    assert.throws(() => settings({ TAKES_URL: url, TAKES_PIN: tls.pin }), /TAKES_URL/);
+  }
+  assert.throws(() => settings({ TAKES_URL: "https://10.0.0.1", TAKES_PIN: "bad" }), /TAKES_PIN/);
+});
+
+test("discovery is offline and concurrent calls share one approval", async t => {
+  const { client, call, requests } = await setup(t);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name).sort(),
+    ["frame", "pause", "play", "seek", "sheet", "timeline", "transcript"]);
+  assert.equal(requests.length, 0);
+  const [timeline, transcript] = await Promise.all([
+    call("timeline"), call("transcript", { start: 0, end: 3.5 }),
+  ]);
+  assert.deepEqual(JSON.parse(timeline.content[0].text), { revision });
+  assert.equal(JSON.parse(transcript.content[0].text).cues[0].text, "Caffè ☕");
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].path, "/get-api-doc");
+  assert.equal(requests[0].cookie, undefined);
+  assert.ok(requests.slice(1).every(req => req.cookie === cookie));
+  assert.ok(requests.some(req => req.path === "/transcript?start=0&end=3.5"));
+});
+
+test("checks the pin before sending HTTP, including after approval", async t => {
+  const { server, call, requests } = await setup(t);
+  assert.ok(!(await call("timeline")).isError);
+  server.setSecureContext(identity());
+  const result = await call("timeline");
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /pin mismatch/);
+  assert.equal(requests.length, 2);
+});
+
+test("a declined prompt can be retried, a lost session requires a restart", async t => {
+  const { server, call, requests } = await setup(t);
+  server.decline = true;
+  assert.match((await call("timeline")).content[0].text, /declined/);
+  server.decline = false;
+  assert.ok(!(await call("timeline")).isError);
+  server.expired = true;
+  assert.match((await call("timeline")).content[0].text, /Restart AI Server/);
+  assert.equal(requests.length, 4);
+});
+
+test("returns JPEGs and fetches each sheet before the next replaces it", async t => {
+  const { call, requests, server } = await setup(t);
+  const image = { type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") };
+  const draft = randomUUID();
+  const frame = await call("frame", { time: 1.5, size: "full", draft });
+  assert.deepEqual(frame.content, [image]);
+  assert.equal(requests[1].path, `/frame?time=1.5&size=full&draft=${draft}`);
+  const sheets = await Promise.all([call("sheet", { size: 2 }), call("sheet")]);
+  for (const result of sheets) {
+    assert.deepEqual(JSON.parse(result.content[0].text), { tiles: [tile] });
+    assert.deepEqual(result.content[1], image);
+  }
+  assert.deepEqual(requests.slice(2).map(req => req.path.split("?")[0]),
+    ["/sheet", "/sheet-image", "/sheet", "/sheet-image"]);
+  server.image = "https://example.org/other";
+  assert.equal((await call("sheet")).isError, true);
+  assert.equal(requests.length, 7);
+});
+
+test("playback sends the supplied revision and distinct IDs, without retrying conflicts", async t => {
+  const { call, requests } = await setup(t);
+  for (const name of ["seek", "play", "pause"]) {
+    const args = name === "seek" ? { revision, time: 2.5 } : { revision };
+    const result = await call(name, args);
+    assert.deepEqual(JSON.parse(result.content[0].text), { time: 2.5 });
+    const { path, body } = requests.at(-1);
+    assert.equal(path, "/" + name);
+    assert.match(body.requestID, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(body, { ...args, requestID: body.requestID });
+  }
+  assert.equal(new Set(requests.slice(1).map(req => req.body.requestID)).size, 3);
+  assert.match((await call("seek", { revision: "old", time: 0 })).content[0].text, /timeline/);
+  assert.equal(requests.length, 5);
+});
+
+test("invalid inputs do not contact the phone", async t => {
+  const { call, requests } = await setup(t);
+  assert.equal((await call("sheet", { size: 9 })).isError, true);
+  assert.equal((await call("transcript", { start: 5, end: 3 })).isError, true);
+  assert.equal((await call("seek", { time: -1, revision })).isError, true);
+  assert.equal((await call("play")).isError, true);
+  assert.equal(requests.length, 0);
+});
+
+test("the first request never reaches a phone with an unexpected key", async t => {
+  const { call, requests } = await setup(t, identity().pin);
+  const result = await call("timeline");
+  assert.match(result.content[0].text, /pin mismatch/);
+  assert.equal(requests.length, 0);
+});
