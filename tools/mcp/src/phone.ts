@@ -4,6 +4,7 @@ import { request, type IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import { connect } from "node:tls";
 import { z } from "zod";
+import type { Commit, Edit } from "./edits.js";
 
 export function settings(env: NodeJS.ProcessEnv) {
   const address = env.TAKES_URL ?? "";
@@ -22,12 +23,12 @@ export function settings(env: NodeJS.ProcessEnv) {
 }
 
 type Settings = ReturnType<typeof settings>;
-type Command = { requestID: string; revision: string; time?: number };
+type Command = { requestID: string } & (Edit | Commit | { revision: string; time?: number });
 const sessionHelp = "Restart AI Server, update TAKES_URL and TAKES_PIN and restart the MCP server.";
 
 // Takes presents a fresh self-signed certificate. Authenticate its public key
 // before handing the socket to HTTP, even for requests carrying the cookie.
-async function exchange(config: Settings, path: string, cookie?: string, command?: Command) {
+async function exchange(config: Settings, path: string, cookie?: string, body?: Buffer) {
   const { host, port, pin } = config;
   const signal = AbortSignal.timeout(45_000);
   const socket = connect({ host, port, rejectUnauthorized: false });
@@ -38,7 +39,6 @@ async function exchange(config: Settings, path: string, cookie?: string, command
       throw new Error("Takes TLS pin mismatch. Check the current phone instructions.");
     }
 
-    const body = command && JSON.stringify(command);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({
         host, port, path, signal,
@@ -47,7 +47,7 @@ async function exchange(config: Settings, path: string, cookie?: string, command
         headers: {
           Connection: "close",
           ...(cookie && { Cookie: cookie }),
-          ...(body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
+          ...(body && { "Content-Type": "application/json", "Content-Length": body.length }),
         },
       }, resolve);
       req.on("error", reject);
@@ -60,12 +60,23 @@ async function exchange(config: Settings, path: string, cookie?: string, command
       if (length > 16 * 1024 * 1024) throw new Error("Takes response exceeds 16 MiB.");
       chunks.push(chunk);
     }
+    const data = Buffer.concat(chunks);
     const status = response.statusCode;
     if (status === 401) throw new Error("Takes session unavailable. " + sessionHelp);
     if (status === 403) throw new Error("Connection declined on the phone.");
-    if (status === 409) throw new Error("Project changed. Read timeline again before controlling playback.");
+    if (status === 409 || status === 422 || status === 404) {
+      // RemoteReply.error supplies actionable reasons such as an active editor tool
+      // or a cut inside a transition. Never forward a raw HTTP body.
+      let reason: string | undefined;
+      try {
+        const reply = JSON.parse(data.toString("utf8"));
+        if (typeof reply?.error === "string") reason = reply.error.slice(0, 256);
+      } catch { /* Use the status if there was no JSON error. */ }
+      const fallback = status === 409 ? "Check the phone and read timeline again." : "Check the selection or draft.";
+      throw new Error(`Takes (HTTP ${status}): ${reason || fallback}`);
+    }
     if (status !== 200) throw new Error(`Takes rejected the request (HTTP ${status}).`);
-    return { headers: response.headers, data: Buffer.concat(chunks) };
+    return { headers: response.headers, data };
   } catch (error) {
     if (signal.aborted) throw new Error("Takes timed out. Check Wi-Fi and approval on the phone.");
     if (error instanceof Error && "code" in error) {
@@ -91,12 +102,17 @@ export class Phone {
   }
 
   private async send(path: string, command?: Command) {
+    const body = command && Buffer.from(JSON.stringify(command));
+    // RemoteEditorHttp.kt truncates the body at 4 MiB.
+    if (body && body.length > 4 * 1024 * 1024) {
+      throw new Error("Command exceeds the 4 MiB request limit. Reduce the input.");
+    }
     // A second approval prompt cancels the first one on Android.
     this.session ??= this.approve().catch(error => {
       this.session = undefined;
       throw error;
     });
-    return exchange(this.config, path, await this.session, command);
+    return exchange(this.config, path, await this.session, body);
   }
 
   async json(path: string, command?: Command) {
@@ -110,6 +126,12 @@ export class Phone {
 
   playback(action: "play" | "pause" | "seek", revision: string, time?: number) {
     return this.json("/" + action, { requestID: randomUUID(), revision, time });
+  }
+
+  edit(action: "draft" | "edits", input: Edit): Promise<unknown>;
+  edit(action: "commit", input: Commit): Promise<unknown>;
+  edit(action: "draft" | "edits" | "commit", input: Edit | Commit) {
+    return this.json("/" + action, { ...input, requestID: randomUUID() });
   }
 
   async jpeg(path: string) {
