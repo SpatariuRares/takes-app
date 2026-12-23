@@ -27,13 +27,13 @@ Only the demo client prints to stdout. Point your MCP host at `dist/index.js`.
 This preview uses the official [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
 with SDK v2.6. Keep the reviewed `skills/` directory next to `dist/`.
 The server loads that directory on startup. Restart it after editing a file.
-A compatible host can discover `takes-rough-cut` and load its instructions
-on demand. The host decides whether to approve and activate a skill.
+A compatible host can load [takes-rough-cut](skills/takes-rough-cut/SKILL.md)
+or [takes-select](skills/takes-select/SKILL.md) on demand. The host decides whether to approve and activate a skill.
 
 Try asking your host to “Prepare a 30-second interview cut using takes-rough-cut.
 Show me the proposed cut and wait for my approval.” Hosts that only support tools
-can still use the ten tools. In that case, review the
-[workflow](skills/takes-rough-cut/SKILL.md) and give it to the host manually.
+can still use all twelve tools. Review the skill you want and give its
+instructions to the host manually if needed.
 Loading instructions grants no project access. Keep confirmation enabled for
 `commit` and `edits` because instructions alone cannot enforce approval.
 
@@ -74,16 +74,18 @@ Loading instructions grants no project access. Keep confirmation enabled for
 The bridge runs over stdio and opens no listening port. It checks the SHA-256
 pin of the phone's TLS public key before each HTTP request and holds the
 approved session cookie in memory. Tool results can include project titles,
-speech and video frames. Your MCP client may send them to a model provider.
+source names, recording times, speech and video frames. Your MCP client may send them to a model provider.
 Use a client you trust and only share material you intend it to process.
 
 ## Tools
 
-All times are in seconds on the edited timeline.
+Timeline positions and durations are in seconds. Source `recordedAt` uses Unix milliseconds.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `timeline` | None | Tracks, playhead, duration and current revision |
+| `sources` | None | Project media, original names, recording times, durations and video placements |
+| `takes` | None | Video takes grouped by scene, including the segments of paused recordings |
 | `transcript` | Optional `start`, `end` | Overlapping subtitle cues, empty if there are no subtitles |
 | `frame` | `time`, optional `size` set to `full`, optional `draft` UUID | JPEG preview |
 | `sheet` | Optional `start`, `end`, `size` (2–8, default 4), `draft` UUID | Tile timestamps and JPEG grid |
@@ -92,6 +94,25 @@ All times are in seconds on the edited timeline.
 | `draft` | `revision`, `operations`, optional `name` | Draft UUID and duration. Leaves the project unchanged. |
 | `commit` | `revision`, `draft` | Applies a draft and returns the new revision and duration |
 | `edits` | Same as `draft` | Applies the operations immediately and returns the new revision and duration |
+
+## Compare takes
+
+Use an Android build with `GET /sources` for these two tools. Older builds can
+still use the other ten. Try “Compare the takes for Intro and show me a draft
+with your pick. Wait for approval.”
+
+- `takes` recognizes video names ending in ` – Take 2` or ` – Prova 2` (any
+  positive take number). Groups use the saved scene name, in first appearance
+  order. Identical full names are treated as segments, oldest first. This is
+  inferred from labels. Duplicate or truncated names can be ambiguous.
+- `ungrouped` counts other media. Use `sources` to see them, including audio,
+  photos and unnamed recordings. The source ID matches `timeline.sourceID`
+  on each corresponding video item.
+- Preview a segment using its `video` placements. To draft a cut, pass the
+  returned revision and the desired placements' `start` and `end` to
+  `assemble`. Ranges include every overlapping track. An empty `video` list
+  means the source has no picture on the current timeline. Its full duration
+  cannot be used as a timeline range.
 
 ## Review an edit
 

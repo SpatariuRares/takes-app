@@ -7,7 +7,7 @@ import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 for (const mode of ["auto", "legacy"]) {
-  test(`discover and verify the rough-cut skill without a phone (${mode})`, async t => {
+  test(`discover and verify Takes skills without a phone (${mode})`, async t => {
     const client = new Client({ name: "takes-test", version: "1" }, {
       versionNegotiation: { mode },
     });
@@ -33,7 +33,11 @@ for (const mode of ["auto", "legacy"]) {
     assert.ok(example.verified);
     assert.match(example.text, /"assemble"/);
     await assert.rejects(skills.read(skill, "../package.json"));
-    assert.equal((await client.listTools()).tools.length, 10);
+    const select = entries.find(s => s.frontmatter.name === "takes-select");
+    const selection = await skills.read(select);
+    assert.ok(selection.verified);
+    assert.match(selection.body, /explicit approval/);
+    assert.equal((await client.listTools()).tools.length, 12);
     t.diagnostic(`${entry.uri} and assembly.md verified over ${client.getProtocolEra()} MCP`);
   });
 }

@@ -4,6 +4,7 @@ import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { commitInput, draftResult, editInput, editResult, revision } from "./edits.js";
+import { grouped, groupTakes, inventory } from "./takes.js";
 import { Phone, settings } from "./phone.js";
 
 const skills = await loadSkills(fileURLToPath(new URL("../skills/", import.meta.url)), { strict: true });
@@ -47,6 +48,32 @@ serveStdio(() => {
     inputSchema: {},
     annotations: read,
   }, async () => ({ content: [text(await phone().json("/timeline"))] }));
+
+  async function sources() {
+    const parsed = inventory.safeParse(await phone().json("/sources"));
+    if (!parsed.success) throw new Error("Invalid source list from Takes. Check the phone app version.");
+    return parsed.data;
+  }
+
+  server.registerTool("sources", {
+    description: "List open project media, original names, durations, recording times and video placements. Includes unused sources.",
+    inputSchema: {},
+    outputSchema: inventory,
+    annotations: read,
+  }, async () => {
+    const data = await sources();
+    return { content: [text(data)], structuredContent: data };
+  });
+
+  server.registerTool("takes", {
+    description: "Group video takes by scene name. Each segment's video array gives current timeline ranges in seconds. Empty means off timeline.",
+    inputSchema: {},
+    outputSchema: grouped,
+    annotations: read,
+  }, async () => {
+    const data = groupTakes(await sources());
+    return { content: [text(data)], structuredContent: data };
+  });
 
   server.registerTool("transcript", {
     description: "Read timestamped subtitle cues overlapping a range, or all cues if omitted.",

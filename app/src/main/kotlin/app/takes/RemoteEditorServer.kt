@@ -13,6 +13,7 @@ import app.takes.core.Project
 import app.takes.core.RemoteEditException
 import app.takes.core.RemoteEditorCommand
 import app.takes.core.readRemoteHttpRequest
+import app.takes.core.remoteSourcesJson
 import app.takes.core.Size
 import app.takes.core.SubtitleEditing
 import app.takes.core.TrackEditState
@@ -125,6 +126,7 @@ internal class RemoteEditorAPI {
             when {
                 method == "GET" && path == "/get-api-doc" -> documentation()
                 method == "GET" && path == "/timeline" -> timeline()
+                method == "GET" && path == "/sources" -> sources()
                 method == "GET" && path == "/projects" -> projects()
                 method == "GET" && path == "/transcript" -> transcript(query)
                 method == "GET" && path == "/frame" -> frame(query)
@@ -160,6 +162,7 @@ internal class RemoteEditorAPI {
         val rev = revision(p)
         val reads = JSONObject()
             .put("GET /timeline", "Tracks with stable IDs and source runs, marks, playhead, output size, duration, revision.")
+            .put("GET /sources", "Open project source IDs, original names, durations in seconds, recordedAt in Unix milliseconds, media kinds and video placements on the edited timeline.")
             .put("GET /projects", "The original project and this session's copies.")
             .put("GET /sheet?start=0&end=8&size=4", "JSON tile map and JPEG URL. size 2..8.")
             .put("GET /frame?time=1.2", "Rendered JPEG. Optional draft=<UUID>.")
@@ -228,6 +231,13 @@ internal class RemoteEditorAPI {
             .put("audio", audioArr)
         out?.let { doc.put("outputSize", JSONObject().put("width", it.width).put("height", it.height)) }
         return RemoteReply.json(element = doc)
+    }
+
+    private fun sources(): RemoteReply {
+        val p = currentProject()
+        if (p.id !in allowedProjects) throw RemoteEditException("Project outside the approved session.", 403)
+        val json = remoteSourcesJson(p, currentEdit?.invoke() ?: p.edit, revision(p))
+        return RemoteReply(200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
     }
 
     private fun projects(): RemoteReply {

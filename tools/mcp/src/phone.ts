@@ -63,7 +63,12 @@ async function exchange(config: Settings, path: string, cookie?: string, body?: 
     const data = Buffer.concat(chunks);
     const status = response.statusCode;
     if (status === 401) throw new Error("Takes session unavailable. " + sessionHelp);
-    if (status === 403) throw new Error("Connection declined on the phone.");
+    if (status === 403) {
+      throw new Error(cookie ? "Access denied. Check the approved project on the phone." : "Connection declined on the phone.");
+    }
+    if (status === 404 && path === "/sources") {
+      throw new Error("This Takes app lacks GET /sources. Update the phone app to use sources and takes.");
+    }
     if (status === 409 || status === 422 || status === 404) {
       // RemoteReply.error supplies actionable reasons such as an active editor tool
       // or a cut inside a transition. Never forward a raw HTTP body.

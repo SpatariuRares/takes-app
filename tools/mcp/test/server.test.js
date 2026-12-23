@@ -53,6 +53,9 @@ async function setup(t, pin = tls.pin) {
       return res.end("{}");
     }
     if (req.headers.cookie !== cookie || server.expired) return res.writeHead(401).end();
+    if (req.url === "/sources" && req.method === "GET" && server.sources) {
+      return res.end(JSON.stringify({ id: "project", revision: current, sources: server.sources }));
+    }
     if (url.pathname === "/timeline") return res.end(JSON.stringify({ revision: current }));
     if (url.pathname === "/transcript") return res.end('{"cues":[{"text":"Caffè ☕"}]}');
     if (url.pathname === "/sheet") {
@@ -108,7 +111,7 @@ test("discovery is offline and concurrent calls share one approval", async t => 
   const { client, call, requests } = await setup(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(),
-    ["commit", "draft", "edits", "frame", "pause", "play", "seek", "sheet", "timeline", "transcript"]);
+    ["commit", "draft", "edits", "frame", "pause", "play", "seek", "sheet", "sources", "takes", "timeline", "transcript"]);
   for (const name of ["commit", "edits"]) {
     assert.equal(tools.find(tool => tool.name === name).annotations.destructiveHint, true);
   }
@@ -290,4 +293,63 @@ test("the Android body limit counts UTF-8 bytes before requesting approval", asy
   const error = await call("edits", input);
   assert.match(error.content[0].text, /4 MiB/);
   assert.equal(requests.length, 0);
+});
+
+test("sources and takes preserve segments, distinguish locales and expose only video placements for assembly", async t => {
+  const { call, client, server, requests } = await setup(t);
+  const clip = { id: "C1", start: 0, end: 2.5, layer: 0 };
+  const segment = { id: "S1", originalName: "Caffè – Prova 2", duration: 10, recordedAt: 123, kind: "video", video: [clip] };
+  const later = { ...segment, id: "S2", recordedAt: 456, video: [] };
+  const tenth = { ...later, id: "S3", originalName: "Caffè – Prova 10" };
+  const english = { ...later, id: "S4", originalName: "Caffè – Take 2" };
+  const nested = { ...later, id: "S5", originalName: "Out – Take 1 – Take 3" };
+  server.sources = [
+    { ...tenth, filename: "private.mp4" }, later, segment, english, nested,
+    { ...later, id: "S6", originalName: null },
+    { ...later, id: "S7", kind: "audio" },
+    { ...later, id: "S8", kind: "photo" },
+    { ...later, id: "S9", originalName: "Caffè – Prova 01" },
+    { ...later, id: "S10", originalName: "Kitchen – Take 0" },
+    { ...later, id: "S11", originalName: "Caffè – Take 1.mp4" },
+  ];
+  const { tools } = await client.listTools();
+  for (const name of ["sources", "takes"]) {
+    assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+  }
+  const raw = await call("sources");
+  assert.equal(raw.structuredContent.sources.length, 11);
+  assert.deepEqual(raw.structuredContent.sources[0], tenth);
+  const result = await call("takes");
+  assert.deepEqual(result.structuredContent, {
+    id: "project", revision, ungrouped: 6,
+    scenes: [
+      { name: "Caffè", takes: [
+        { number: 2, segments: [segment, later] },
+        { number: 2, segments: [english] },
+        { number: 10, segments: [tenth] },
+      ] },
+      { name: "Out – Take 1", takes: [{ number: 3, segments: [nested] }] },
+    ],
+  });
+  assert.deepEqual(requests.map(req => req.path), ["/get-api-doc", "/sources", "/sources"]);
+  const { start, end } = result.structuredContent.scenes[0].takes[0].segments[0].video[0];
+  const draft = await call("draft", {
+    revision: result.structuredContent.revision,
+    operations: [{ op: "assemble", ranges: [{ start, end }] }],
+  });
+  assert.equal(draft.structuredContent.duration, 2.5);
+  assert.equal(requests.at(-1).path, "/draft");
+});
+
+test("takes distinguishes an older app, an empty project and invalid metadata", async t => {
+  const { call, server } = await setup(t);
+  const missing = await call("takes");
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text, /Update the phone app/);
+  server.sources = [];
+  assert.deepEqual((await call("takes")).structuredContent, { id: "project", revision, scenes: [], ungrouped: 0 });
+  server.sources = [{ id: "S1" }];
+  assert.equal((await call("sources")).isError, true);
+  assert.equal((await call("takes")).isError, true);
+  assert.equal(JSON.parse((await call("timeline")).content[0].text).revision, revision);
 });
