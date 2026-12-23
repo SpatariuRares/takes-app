@@ -17,6 +17,26 @@ node -p "require('node:path').resolve('dist/index.js')"
 
 Save the absolute path printed by the last command.
 
+## Try Skills over MCP without a phone
+
+After `npm ci`, run `npm run demo:skills` from the directory containing
+`package.json`. This starts a local stdio client and server, lists the bundled
+skill and prints its verified instructions. It makes no calls to the phone.
+Only the demo client prints to stdout. Point your MCP host at `dist/index.js`.
+
+This preview uses the official [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+with SDK v2.6. Keep the reviewed `skills/` directory next to `dist/`.
+The server loads that directory on startup. Restart it after editing a file.
+A compatible host can discover `takes-rough-cut` and load its instructions
+on demand. The host decides whether to approve and activate a skill.
+
+Try asking your host to “Prepare a 30-second interview cut using takes-rough-cut.
+Show me the proposed cut and wait for my approval.” Hosts that only support tools
+can still use the ten tools. In that case, review the
+[workflow](skills/takes-rough-cut/SKILL.md) and give it to the host manually.
+Loading instructions grants no project access. Keep confirmation enabled for
+`commit` and `edits` because instructions alone cannot enforce approval.
+
 ## Connect a phone
 
 1. Put the phone and computer on the same trusted Wi-Fi network. Open a project
@@ -138,5 +158,5 @@ Run `npm test` in this directory with OpenSSL on your PATH. The tests build
 the server and connect an MCP client over stdio to a local HTTPS fixture
 using an ephemeral self-signed certificate. No phone or Android SDK is needed.
 
-The desktop tool uses the official MCP TypeScript SDK and Zod (both MIT).
+The desktop tool uses the MCP TypeScript SDK v2 (Apache-2.0) and Zod (MIT).
 Neither dependency ships in the Android app.

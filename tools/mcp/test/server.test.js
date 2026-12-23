@@ -7,8 +7,8 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { settings } from "../dist/phone.js";
 
 // Match RemoteEditorIdentity.kt without storing a test private key.
@@ -85,7 +85,7 @@ async function setup(t, pin = tls.pin) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const client = new Client({ name: "test", version: "1" });
+  const client = new Client({ name: "test", version: "1" }, { versionNegotiation: { mode: "auto" } });
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({
     command: process.execPath,
