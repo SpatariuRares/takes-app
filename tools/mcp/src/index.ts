@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { commitInput, draftResult, editInput, editResult, revision } from "./edits.js";
 import { Phone, settings } from "./phone.js";
 
 const server = new McpServer({ name: "takes", version: "0.1.0" });
@@ -10,7 +11,7 @@ const control = { readOnlyHint: false, destructiveHint: false, openWorldHint: fa
 const seconds = z.number().nonnegative().describe("Time in seconds on the edited timeline");
 const range = { start: seconds.optional(), end: seconds.optional() };
 const draft = z.uuid().optional().describe("Existing draft UUID, if previewing a draft");
-const revision = z.string().min(1).describe("Exact revision from timeline");
+const write = { ...control, destructiveHint: true, idempotentHint: false };
 
 function query(path: string, args: Record<string, string | number | undefined>) {
   const params = new URLSearchParams();
@@ -44,13 +45,13 @@ server.registerTool("transcript", {
 });
 
 server.registerTool("frame", {
-  description: "Get a JPEG frame from the open project. Use full for a larger preview.",
+  description: "Get a source JPEG at a timeline or draft time. Use full for a larger preview. No grading or crop is rendered.",
   inputSchema: { time: seconds, size: z.literal("full").optional(), draft },
   annotations: read,
 }, async args => ({ content: [await phone.jpeg(query("/frame", args))] }));
 
 server.registerTool("sheet", {
-  description: "Get a JPEG contact sheet and tile timestamps. Size is the number of columns (default 4).",
+  description: "Get source JPEGs and timestamps for a timeline or draft, without grading or crop. Size is the column count (default 4).",
   inputSchema: { ...range, size: z.number().int().min(2).max(8).optional(), draft },
   annotations: read,
 }, async args => {
@@ -72,5 +73,32 @@ for (const action of ["play", "pause"] as const) {
     annotations: control,
   }, async ({ revision }) => ({ content: [text(await phone.playback(action, revision))] }));
 }
+
+function result<T extends Record<string, unknown>>(schema: z.ZodType<T>, value: unknown) {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new Error("Unexpected edit response. Check the timeline before retrying.");
+  return { content: [text(parsed.data)], structuredContent: parsed.data };
+}
+
+server.registerTool("draft", {
+  description: "Try edits without changing the project. Preview the returned draft UUID with frame or sheet before committing.",
+  inputSchema: editInput,
+  outputSchema: draftResult,
+  annotations: control,
+}, async input => result(draftResult, await phone.edit("draft", input)));
+
+server.registerTool("commit", {
+  description: "Apply an approved draft to the project as one undo step. Use the original revision and draft UUID after user confirmation.",
+  inputSchema: commitInput,
+  outputSchema: editResult,
+  annotations: write,
+}, async input => result(editResult, await phone.edit("commit", input)));
+
+server.registerTool("edits", {
+  description: "Immediately apply all operations as one undo step. Use only for explicitly approved direct changes. Prefer draft for review.",
+  inputSchema: editInput,
+  outputSchema: editResult,
+  annotations: write,
+}, async input => result(editResult, await phone.edit("edits", input)));
 
 await server.connect(new StdioServerTransport());

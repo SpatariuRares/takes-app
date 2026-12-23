@@ -37,11 +37,15 @@ const tile = { index: 0, time: 1, start: 0, end: 2 };
 async function setup(t, pin = tls.pin) {
   const requests = [];
   let image;
+  let draft;
+  let current = revision;
   const server = createServer(tls, async (req, res) => {
+    req.setEncoding("utf8");
     let body = "";
     for await (const chunk of req) body += chunk;
     const url = new URL(req.url, "https://localhost");
-    requests.push({ path: req.url, cookie: req.headers.cookie, body: body && JSON.parse(body) });
+    const command = body && JSON.parse(body);
+    requests.push({ path: req.url, cookie: req.headers.cookie, body: command });
     res.setHeader("Connection", "close");
     if (url.pathname === "/get-api-doc") {
       if (server.decline) return res.writeHead(403).end();
@@ -49,7 +53,7 @@ async function setup(t, pin = tls.pin) {
       return res.end("{}");
     }
     if (req.headers.cookie !== cookie || server.expired) return res.writeHead(401).end();
-    if (url.pathname === "/timeline") return res.end(JSON.stringify({ revision }));
+    if (url.pathname === "/timeline") return res.end(JSON.stringify({ revision: current }));
     if (url.pathname === "/transcript") return res.end('{"cues":[{"text":"Caffè ☕"}]}');
     if (url.pathname === "/sheet") {
       image = server.image ?? "/sheet-image?id=" + randomUUID();
@@ -58,9 +62,23 @@ async function setup(t, pin = tls.pin) {
     if (url.pathname === "/frame" || req.url === image) {
       return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(jpeg);
     }
-    if (req.method === "POST" && ["/play", "/pause", "/seek"].includes(req.url)) {
-      if (JSON.parse(body).revision !== revision) return res.writeHead(409).end();
-      return res.end('{"time":2.5}');
+    if (req.method === "POST") {
+      if (command.revision !== current) return res.writeHead(409).end();
+      if (["/play", "/pause", "/seek"].includes(req.url)) return res.end('{"time":2.5}');
+      if (server.editError) return res.writeHead(422).end(JSON.stringify({ error: server.editError }));
+      if (req.url === "/draft") {
+        draft = { id: randomUUID(), revision: current };
+        return res.end(JSON.stringify({ draft: draft.id, duration: 2.5 }));
+      }
+      if (req.url === "/commit") {
+        if (command.draft !== draft?.id) return res.writeHead(404).end('{"error":"Unknown draft."}');
+        if (current !== draft.revision) return res.writeHead(409).end('{"error":"Draft is stale. Reread /timeline."}');
+        draft = undefined;
+      }
+      if (req.url === "/commit" || req.url === "/edits") {
+        current = randomUUID();
+        return res.end(JSON.stringify({ revision: current, duration: 2.5 }));
+      }
     }
     res.writeHead(404).end();
   });
@@ -90,7 +108,15 @@ test("discovery is offline and concurrent calls share one approval", async t => 
   const { client, call, requests } = await setup(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(),
-    ["frame", "pause", "play", "seek", "sheet", "timeline", "transcript"]);
+    ["commit", "draft", "edits", "frame", "pause", "play", "seek", "sheet", "timeline", "transcript"]);
+  for (const name of ["commit", "edits"]) {
+    assert.equal(tools.find(tool => tool.name === name).annotations.destructiveHint, true);
+  }
+  const schema = tools.find(tool => tool.name === "draft").inputSchema;
+  assert.deepEqual(schema, tools.find(tool => tool.name === "edits").inputSchema);
+  const variants = schema.properties.operations.items.oneOf;
+  assert.deepEqual(variants.map(v => v.properties.op.const).sort(),
+    ["assemble", "grade", "mark", "move", "reframe", "speed", "split", "volume"]);
   assert.equal(requests.length, 0);
   const [timeline, transcript] = await Promise.all([
     call("timeline"), call("transcript", { start: 0, end: 3.5 }),
@@ -173,5 +199,95 @@ test("the first request never reaches a phone with an unexpected key", async t =
   const { call, requests } = await setup(t, identity().pin);
   const result = await call("timeline");
   assert.match(result.content[0].text, /pin mismatch/);
+  assert.equal(requests.length, 0);
+});
+
+const batch = {
+  revision, name: "Sintesi – caffè ☕",
+  operations: [
+    { op: "move", items: ["C1"], delta: 0.25 },
+    { op: "assemble", ranges: [{ start: 6, end: 8 }, { start: 1, end: 4 }] },
+    { op: "split", time: 1 },
+    { op: "speed", rate: 2 },
+    { op: "volume", db: -8, muted: false },
+    { op: "reframe", shape: "portrait", x: 0.4, y: 0.6, zoom: 1.5 },
+    { op: "grade", look: "goldenHour", amount: 0.7, range: { start: 1, end: 2 }, rise: 0.5 },
+    { op: "mark", time: 0, text: "Inizio 🎬" },
+  ],
+};
+
+test("draft, preview and commit preserve the ordered edits and original revision", async t => {
+  const { call, requests } = await setup(t);
+  const created = await call("draft", batch);
+  assert.deepEqual(created.structuredContent, JSON.parse(created.content[0].text));
+  const { draft, duration } = created.structuredContent;
+  assert.equal(duration, 2.5);
+  const draftRequest = requests.at(-1);
+  assert.equal(draftRequest.path, "/draft");
+  assert.match(draftRequest.body.requestID, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(draftRequest.body, { ...batch, requestID: draftRequest.body.requestID });
+  assert.equal(JSON.parse((await call("timeline")).content[0].text).revision, revision);
+  assert.equal((await call("frame", { time: 0, draft })).content[0].type, "image");
+  assert.equal(requests.at(-1).path, `/frame?time=0&draft=${draft}`);
+  assert.equal((await call("sheet", { draft })).content[1].type, "image");
+  assert.equal(requests.at(-2).path, `/sheet?draft=${draft}`);
+  const committed = await call("commit", { draft, revision });
+  const { path, body } = requests.at(-1);
+  assert.equal(path, "/commit");
+  assert.deepEqual(body, { revision, draft, requestID: body.requestID });
+  assert.notEqual(body.requestID, draftRequest.body.requestID);
+  const next = committed.structuredContent.revision;
+  assert.notEqual(next, revision);
+  assert.equal(JSON.parse((await call("timeline")).content[0].text).revision, next);
+  assert.match((await call("commit", { draft, revision: next })).content[0].text, /Unknown draft/);
+});
+
+test("direct edits use one request and conflicts never trigger an automatic retry", async t => {
+  const { call, requests } = await setup(t);
+  const { draft } = (await call("draft", batch)).structuredContent;
+  const applied = await call("edits", batch);
+  const { path, body } = requests.at(-1);
+  assert.equal(path, "/edits");
+  assert.deepEqual(body, { ...batch, requestID: body.requestID });
+  const next = applied.structuredContent.revision;
+  assert.notEqual(next, revision);
+  assert.match((await call("commit", { revision: next, draft })).content[0].text, /stale/);
+  assert.equal((await call("edits", batch)).isError, true);
+  assert.deepEqual(requests.map(req => req.path), ["/get-api-doc", "/draft", "/edits", "/commit", "/edits"]);
+});
+
+test("invalid edit inputs never reach the phone", async t => {
+  const { call, requests } = await setup(t);
+  const range = { start: 1, end: 2 };
+  for (const op of [
+    { op: "unknown" }, { op: "move", delta: 1 }, { op: "move", items: ["C1"], delta: -604801 },
+    { op: "assemble", ranges: Array(129).fill(range) },
+    { op: "assemble", ranges: [{ start: 1, end: 1.000001 }] },
+    { op: "split", time: 0 }, { op: "volume", db: 13 }, { op: "volume", db: 0, items: [] },
+    { op: "speed", rate: 0.04 }, { op: "speed", rate: 1, item: "C1" },
+    { op: "reframe", shape: "feed", zoom: 9 }, { op: "grade", look: "unknown" },
+    { op: "grade", look: "warm", range, rise: 1.1 }, { op: "mark", time: 1, text: "x".repeat(121) },
+  ]) {
+    assert.equal((await call("draft", { revision, operations: [op] })).isError, true, op.op);
+  }
+  assert.equal((await call("edits", { revision, operations: [] })).isError, true);
+  assert.equal((await call("commit", { revision, draft: "invalid" })).isError, true);
+  assert.equal((await call("commit", { ...batch, draft: randomUUID() })).isError, true);
+  assert.equal(requests.length, 0);
+});
+
+test("reports selection problems that only the editor can check", async t => {
+  const { server, call } = await setup(t);
+  server.editError = "No selected item spans that frame.";
+  const result = await call("draft", { revision, operations: [{ op: "split", time: 20 }] });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /No selected item/);
+});
+
+test("the Android body limit counts UTF-8 bytes before requesting approval", async t => {
+  const { call, requests } = await setup(t);
+  const input = { ...batch, name: "è".repeat(2 * 1024 * 1024) };
+  const error = await call("edits", input);
+  assert.match(error.content[0].text, /4 MiB/);
   assert.equal(requests.length, 0);
 });

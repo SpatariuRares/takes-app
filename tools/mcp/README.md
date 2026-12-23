@@ -1,8 +1,8 @@
 # Takes MCP server
 
 Connect a desktop MCP client to the open Takes project over local Wi-Fi. You can
-inspect clips, read subtitles, view frames and control playback. This version
-does not edit the project or change teleprompter scenes.
+inspect clips, read subtitles, control playback and edit the timeline.
+Start with a draft to review your cuts before changing the project.
 
 ## Build on the computer
 
@@ -69,9 +69,58 @@ All times are in seconds on the edited timeline.
 | `sheet` | Optional `start`, `end`, `size` (2–8, default 4), `draft` UUID | Tile timestamps and JPEG grid |
 | `seek` | `revision`, `time` | New playhead time |
 | `play`, `pause` | `revision` | Playback time |
+| `draft` | `revision`, `operations`, optional `name` | Draft UUID and duration. Leaves the project unchanged. |
+| `commit` | `revision`, `draft` | Applies a draft and returns the new revision and duration |
+| `edits` | Same as `draft` | Applies the operations immediately and returns the new revision and duration |
 
-Pass the exact `revision` from `timeline` for playback. If the project changes,
-read it again before retrying. The bridge never retries playback automatically.
+## Review an edit
+
+The phone's **Allow** prompt authorizes the session. It does not ask again for
+each edit. Configure your MCP client to require confirmation for `commit` and
+`edits`. Both change the project in one undo step. The optional `name` labels
+that step. Use `edits` only when you want to skip the draft.
+
+1. Read `timeline` and copy its exact `revision`. For a project at least eight
+   seconds long, try this input to `draft`, replacing the placeholder revision.
+
+```json
+{
+  "revision": "REPLACE_WITH_TIMELINE_REVISION",
+  "name": "Opening cut",
+  "operations": [
+    { "op": "assemble", "ranges": [{ "start": 6, "end": 8 }, { "start": 1, "end": 4 }] },
+    { "op": "mark", "time": 2, "text": "Second passage" }
+  ]
+}
+```
+
+2. Pass the returned `draft` UUID to `sheet` or `frame` to check the five-second
+   cut. Takes samples source frames at draft times. These previews show cut
+   order and timing, but omit crops, color effects, audio and markers.
+3. After review, call `commit` with that UUID and the **original** revision.
+   To discard the proposal, leave it uncommitted. Drafts expire with the session.
+
+If the project changed, read `timeline` again and recreate the draft against
+the new revision. For a timeout during a write, check the project before doing
+anything else. The write may have succeeded. The bridge never retries commands.
+
+### Operations
+
+Supply at least one operation. Each runs on the result of the previous one.
+Times use the current edited timeline. For `items`, use a nonempty array of
+video or audio item IDs from `timeline`. Where optional, omission selects all
+applicable items. Cuts can change IDs, so reread the timeline after a commit.
+
+| `op` | Fields |
+| --- | --- |
+| `assemble` | `ranges` of 1–128 passages in playback order, each with inclusive `start` and exclusive `end` |
+| `split` | Interior `time`, optional `items` |
+| `move` | Required `items` and signed `delta` in seconds (up to one week either way) |
+| `volume` | `db` from −60 to 12, optional `muted` and `items` |
+| `speed` | `rate` from 0.05 to 10 (1 resets speed), optional `items` |
+| `reframe` | `shape` of `portrait`, `landscape`, `square` or `feed`. Optional `items`, `x` and `y` (0–1, default 0.5), `zoom` (1–8, default 1) |
+| `grade` | Built-in `look` such as `warm` or `goldenHour`. Optional `items`, `amount` (0–1), `range` with `start` and `end`, positive fade-in `rise` within that range |
+| `mark` | `time` and optional `text` (up to 120 UTF-16 code units) |
 
 ## Troubleshooting
 
