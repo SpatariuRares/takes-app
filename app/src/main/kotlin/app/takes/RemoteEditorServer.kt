@@ -12,7 +12,9 @@ import app.takes.core.EditState
 import app.takes.core.Project
 import app.takes.core.RemoteEditException
 import app.takes.core.RemoteEditorCommand
+import app.takes.core.RemoteTeleprompter
 import app.takes.core.readRemoteHttpRequest
+import app.takes.core.remoteSourcesJson
 import app.takes.core.Size
 import app.takes.core.SubtitleEditing
 import app.takes.core.TrackEditState
@@ -53,6 +55,7 @@ internal class RemoteReply(
 }
 
 internal class RemoteEditorAPI {
+    var teleprompter: RemoteTeleprompter? = null
     private var store: ProjectStore? = null
     private var projectId: String? = null
     private val allowedProjects = LinkedHashSet<String>()
@@ -95,6 +98,7 @@ internal class RemoteEditorAPI {
     }
 
     fun end() {
+        teleprompter = null
         receipts.clear()
         drafts.clear()
         sheets.clear()
@@ -125,6 +129,8 @@ internal class RemoteEditorAPI {
             when {
                 method == "GET" && path == "/get-api-doc" -> documentation()
                 method == "GET" && path == "/timeline" -> timeline()
+                path == "/scenes" && (method == "GET" || method == "PUT") -> scenes(method, bodyBytes)
+                method == "GET" && path == "/sources" -> sources()
                 method == "GET" && path == "/projects" -> projects()
                 method == "GET" && path == "/transcript" -> transcript(query)
                 method == "GET" && path == "/frame" -> frame(query)
@@ -160,10 +166,14 @@ internal class RemoteEditorAPI {
         val rev = revision(p)
         val reads = JSONObject()
             .put("GET /timeline", "Tracks with stable IDs and source runs, marks, playhead, output size, duration, revision.")
+            .put("GET /sources", "Open project source IDs, original names, durations in seconds, recordedAt in Unix milliseconds, media kinds and video placements on the edited timeline.")
             .put("GET /projects", "The original project and this session's copies.")
             .put("GET /sheet?start=0&end=8&size=4", "JSON tile map and JPEG URL. size 2..8.")
             .put("GET /frame?time=1.2", "Rendered JPEG. Optional draft=<UUID>.")
             .put("GET /transcript", "Timestamped phrases and words when subtitles exist.")
+        if (teleprompter != null) {
+            reads.put("GET /scenes", "Shared teleprompter scenes (name and text), revision, zero-based current, enabled and shown (null when hidden).")
+        }
         val writes = JSONObject()
             .put("envelope", "POST application/json with requestID and revision from /timeline.")
             .put("/edits", "Add name and operations array. Commits atomically.")
@@ -171,6 +181,9 @@ internal class RemoteEditorAPI {
             .put("/commit", "Takes draft UUID from /draft and commits it.")
             .put("/seek", "Add time to show a frame in the phone editor.")
             .put("/play and /pause", "Control the phone's transport. Pause returns the stopped timestamp.")
+        if (teleprompter != null) {
+            writes.put("PUT /scenes", "Replace all shared scenes with JSON {revision, current, scenes:[{name,text}]}. Use the revision from GET /scenes. No project undo.")
+        }
         return RemoteReply.json(
             element = JSONObject()
                 .put("api", "YouRec/1")
@@ -228,6 +241,25 @@ internal class RemoteEditorAPI {
             .put("audio", audioArr)
         out?.let { doc.put("outputSize", JSONObject().put("width", it.width).put("height", it.height)) }
         return RemoteReply.json(element = doc)
+    }
+
+    private fun approvedProject(): Project {
+        val p = currentProject()
+        if (p.id !in allowedProjects) throw RemoteEditException("Project outside the approved session.", 403)
+        return p
+    }
+
+    private fun scenes(method: String, body: ByteArray): RemoteReply {
+        approvedProject()
+        val prompt = teleprompter ?: throw RemoteEditException("Teleprompter access was not approved.", 403)
+        val json = if (method == "GET") prompt.get() else prompt.put(body)
+        return RemoteReply(200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sources(): RemoteReply {
+        val p = approvedProject()
+        val json = remoteSourcesJson(p, currentEdit?.invoke() ?: p.edit, revision(p))
+        return RemoteReply(200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
     }
 
     private fun projects(): RemoteReply {
@@ -498,10 +530,11 @@ internal class RemoteEditorServer {
         }
     }
 
-    fun approve(allow: Boolean) {
+    fun approve(allow: Boolean, teleprompter: RemoteTeleprompter? = null) {
         val currentPending = pending
         pending = null
         if (allow) {
+            api.teleprompter = teleprompter
             if (sessionCookie == null) sessionCookie = UUID.randomUUID().toString()
             peer = currentPending ?: "Computer"
         }
@@ -559,7 +592,13 @@ internal class RemoteEditorServer {
                     reply = RemoteReply.error(401, "Unauthorized. Request /get-api-doc and approve on the phone.")
                 }
             } else {
-                reply = withContext(Dispatchers.Main) { api.handle(method, path, query, bodyBytes) }
+                reply = withContext(Dispatchers.Main) {
+                    if (method == "PUT" && path == "/scenes" && headers["content-length"]?.toIntOrNull() != bodyBytes.size) {
+                        RemoteReply.error(400, "Incomplete or oversized scene document.")
+                    } else {
+                        api.handle(method, path, query, bodyBytes)
+                    }
+                }
             }
 
             val out = s.outputStream

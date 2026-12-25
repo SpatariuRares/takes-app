@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import app.takes.core.TeleprompterPace
+import app.takes.core.RemoteTeleprompter
 import app.takes.core.Scene
 import app.takes.core.SceneList
 import org.json.JSONArray
@@ -148,16 +149,23 @@ private object TeleprompterPrefs {
     fun save(context: Context, state: TeleprompterState) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_ENABLED, state.enabled)
-            .putString(KEY_SCENES, scenesJson(state.scenes.scenes))
-            .remove(KEY_SCRIPT)
+            .putScenes(state.scenes)
             .putString(KEY_MODE, state.mode.name)
             .putInt(KEY_SECONDS, state.seconds.coerceAtLeast(1))
             .putFloat(KEY_WORDS_PER_SECOND, TeleprompterPace.clampRate(state.wordsPerSecond))
             .putString(KEY_BACKGROUND, state.background.name)
             .putFloat(KEY_TEXT_SIZE, state.textSize.coerceIn(16f, 48f))
             .putFloat(KEY_PANEL_HEIGHT, state.panelHeightDp.coerceIn(116f, 800f))
-            .putInt(KEY_SCENE, state.scenes.current.coerceAtLeast(0))
             .apply()
+    }
+
+    private fun SharedPreferences.Editor.putScenes(list: SceneList) =
+        putString(KEY_SCENES, scenesJson(list.scenes))
+            .putInt(KEY_SCENE, list.current.coerceAtLeast(0))
+            .remove(KEY_SCRIPT)
+
+    fun saveScenes(context: Context, list: SceneList) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putScenes(list).apply()
     }
 
     private fun loadScenes(context: Context, prefs: SharedPreferences): SceneList {
@@ -188,6 +196,17 @@ private object TeleprompterPrefs {
     }
 }
 
+internal fun remoteTeleprompter(context: Context): RemoteTeleprompter {
+    val app = context.applicationContext
+    return RemoteTeleprompter(
+        load = {
+            val state = TeleprompterPrefs.load(app)
+            RemoteTeleprompter.State(state.scenes, state.enabled)
+        },
+        save = { TeleprompterPrefs.saveScenes(app, it) },
+    )
+}
+
 /** The name of the teleprompter scene on the camera, which a take starting now is named after; null when it is off. */
 internal fun teleprompterSceneForTake(context: Context): String? {
     val state = TeleprompterPrefs.load(context)
@@ -210,10 +229,9 @@ internal fun rememberTeleprompterState(): TeleprompterState {
 @Composable
 internal fun TeleprompterSettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var state by remember { mutableStateOf(TeleprompterPrefs.load(context)) }
+    val state = rememberTeleprompterState()
     fun update(transform: (TeleprompterState) -> TeleprompterState) {
-        state = transform(state)
-        TeleprompterPrefs.save(context, state)
+        TeleprompterPrefs.save(context, transform(TeleprompterPrefs.load(context)))
     }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -310,7 +328,7 @@ internal fun TeleprompterSettingsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.teleprompter_scenes), color = Color(0xFF98989F), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         val defaultName = stringResource(R.string.teleprompter_scene_default, state.scenes.scenes.size + 1)
-        var confirmDelete by remember { mutableStateOf<Int?>(null) }
+        var confirmDelete by remember(state.scenes) { mutableStateOf<Int?>(null) }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             state.scenes.scenes.forEachIndexed { index, scene ->
                 SceneEditor(

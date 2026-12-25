@@ -1331,6 +1331,7 @@
     <string name="ai_server_disconnect">Disconnect</string>
     <string name="ai_server_allow_title">Allow remote editing?</string>
     <string name="ai_server_allow_message">The computer at %1$s wants to inspect and edit “%2$s” during this session.</string>
+    <string name="ai_server_share_scenes">Also allow reading and editing teleprompter scenes shared across all projects. These changes cannot be undone.</string>
     <string name="ai_server_allow">Allow</string>
     <string name="ai_server_decline">Decline</string>
     <plurals name="projects_delete_all_confirm">

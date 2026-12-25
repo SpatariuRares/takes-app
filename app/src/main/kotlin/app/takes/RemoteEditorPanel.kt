@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -146,12 +149,28 @@ internal fun RemoteEditorDialog(
 
     val pendingPeer = server.pending
     if (pendingPeer != null) {
+        var shareScenes by remember(pendingPeer) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { server.approve(false) },
             title = { Text(stringResource(R.string.ai_server_allow_title)) },
-            text = { Text(stringResource(R.string.ai_server_allow_message, pendingPeer, project.title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.ai_server_allow_message, pendingPeer, project.title))
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(shareScenes, role = Role.Checkbox) { shareScenes = it }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = shareScenes, onCheckedChange = null)
+                        Text(stringResource(R.string.ai_server_share_scenes), Modifier.padding(start = 12.dp))
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { server.approve(true); onDismiss() }) {
+                TextButton(onClick = {
+                    server.approve(true, if (shareScenes) remoteTeleprompter(context) else null)
+                    onDismiss()
+                }) {
                     Text(stringResource(R.string.ai_server_allow))
                 }
             },
